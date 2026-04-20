@@ -1,0 +1,58 @@
+providers:
+  ollama_provider_alpha:
+    type: ollama
+    baseUrl: http://123.45.67.89:11434
+    apiKey: noollamakey
+    models:
+    - id: glm-4.7-flash:latest
+      name: glm-4.7-flash:latest
+      contextWindow: 128000
+      maxTokens: 8192
+  ollama_provider_beta:
+    type: ollama
+    baseUrl: http://98.76.54.32:11434
+    apiKey: emptykeystring
+    models:
+    - id: glm-4.7-flash
+      name: glm-4.7-flash_spark
+      contextWindow: 128000
+      maxTokens: 8192
+    - id: qwen3.5:122b
+      name: qwen3.5:122b
+      contextWindow: 128000
+      maxTokens: 8192
+agent:
+  defaultModel: ollama_provider_beta/qwen3.5:122b
+  models:
+    ollama_provider_alpha/glm-4.7-flash: {}
+auth:
+  tools:
+  - tool: commands.exec
+    allowed: true
+    requireApproval: false
+  - tool: commands.exec
+    allowed: false
+    requireApproval: true
+  users:
+  - name: admin
+    role: owner
+  - name: user
+    role: operator
+memory:
+  providers:
+  - type: mempalace
+    wing: general
+  - type: memory_store
+    path: ~/.llm-harness/memory
+  contextLength: 128000
+  autoMine: true
+tools:
+  enabled:
+  - commands
+  - file_ops
+  - web_search
+  - custom
+cli:
+  theme: default
+  interactive: true
+  autoSaveHistory: true
