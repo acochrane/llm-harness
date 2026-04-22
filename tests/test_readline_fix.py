@@ -41,9 +41,16 @@ def test_readline_behavior():
         history.add(cmd)
         print(f"   ✓ Added: {cmd}")
 
-    # Load history into readline
-    print("\n2. Loading history into readline:")
-    history.load()
+    # Save history to file
+    print("\n2. Saving history to file:")
+    history.save()
+    print("   ✓ History saved")
+    
+    # Load history from file (simulates new session)
+    print("\n3. Loading history from file (new session):")
+    # Create new manager to simulate fresh start
+    history2 = HistoryManager(history_file)
+    history2.load()
     current_length = readline.get_current_history_length()
     print(f"   ✓ Readline history has {current_length} items")
 
@@ -60,7 +67,7 @@ def test_readline_behavior():
 
     # Test that we can retrieve history
     print("\n4. Verifying history is accessible:")
-    retrieved_history = history.get_history()
+    retrieved_history = history2.get_history()
     print(f"   ✓ Retrieved {len(retrieved_history)} history items:")
     for i, cmd in enumerate(retrieved_history, 1):
         print(f"      {i}. {cmd}")
@@ -68,6 +75,7 @@ def test_readline_behavior():
     # Verify specific commands
     expected_first = commands[0]
     expected_last = commands[-1]
+    assert len(retrieved_history) == len(commands), f"Expected {len(commands)} items, got {len(retrieved_history)}"
     if retrieved_history[0] == expected_first:
         print(f"   ✓ First command matches: {expected_first}")
     else:
@@ -99,6 +107,9 @@ def test_readline_behavior():
     print("  • Using input() instead of Prompt.ask()")
     print("  • Properly configuring readline with vi editing mode")
     print("  • Leveraging readline's built-in history buffer")
+    
+    # Cleanup
+    history_file.unlink(missing_ok=True)
     return True
 
 

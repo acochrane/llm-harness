@@ -4,6 +4,10 @@ pyyaml>=6.0           # Configuration
 aiohttp>=3.9.0        # Async HTTP
 pydantic>=2.5.0       # Data validation
 jinja2>=3.1.0         # Template engine
+httpx>=0.25.0         # HTTP client for web searches
+
+# Web search
+ddgs>=2.0.0  # DuckDuckGo web search library (renamed from duckduckgo-search)
 
 # Memory and storage
 mempalace>=0.1.0      # MemPalace client

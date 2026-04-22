@@ -5,7 +5,7 @@ import yaml
 from pathlib import Path
 
 # Load the config
-config_path = Path.home() / ".openclaw" / "workspace" / "llm-harness" / "config.yaml"
+config_path = Path.home() / ".openclaw" / "workspace" / "llm-harness" / "config.yaml.test"
 
 print("=" * 70)
 print("TEST 1: Model Removal")

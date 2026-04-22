@@ -1,7 +1,8 @@
-"""Main CLI entry point using rich with LLM integration."""
+"""Main CLI entry point using rich with LLM integration and tool execution."""
 import sys
 from pathlib import Path
-from typing import Optional, List, Dict
+from typing import Optional, List, Dict, Any, Tuple
+import asyncio
 
 from rich.console import Console
 from rich.panel import Panel
@@ -16,7 +17,9 @@ import readline
 
 from core.config import load_config
 from core.llm_engine import LLMEngine
+from core.parser import ToolCallParser, ToolExecutor
 from cli.history import get_history_manager
+from tools.bash_exec import BashExecTool
 
 
 # Initialize console
@@ -54,28 +57,11 @@ def prompt_with_rich(prompt_text: str, console: Console = None) -> str:
     if console is None:
         console = Console()
 
-    # Render the prompt text to plain text for readline
-    # We use console.render() to process the rich markup
-    from rich.console import RenderableType
-    from rich.segment import Segment
-
-    # Render the prompt to segments
-    rendered = console.render_str(prompt_text, style="")
-
-    # Extract just the plain text (stripping ANSI codes)
-    plain_text = "".join(
-        segment.text
-        for segment in rendered
-        if segment.style and segment.style.bold
-    )
-
     # Display the prompt with formatting
     console.print(prompt_text, end=': ')
     # Get user input using input() with readline support
     # This preserves history navigation
-    #user_input = input("").strip()
     user_input = console.input()
-
 
     return user_input
 
@@ -85,30 +71,30 @@ def show_welcome():
     welcome_text = Text.from_markup(
         "[bold blue]LLM Harness[/bold blue]\n\n"
         "[green]Your AI-powered assistant with:\n"
-        "  • Command execution tools\n"
+        "  • Command execution tools (bash_exec)\n"
+        "  • Web search and content fetching (web_search, web_fetch)\n"
         "  • File operations\n"
         "  • Memory integration\n"
+        "  • Structured tool call parsing\n"
         "  • Safe and secure execution[/green]"
     )
     console.print(Panel(welcome_text, title="[bold yellow]Welcome[/bold yellow]"))
 
 
-def show_available_tools():
+def show_available_tools(tool_executor: ToolExecutor):
     """Show available tools."""
-    try:
-        config = load_config()
-        table = Table(title="[bold cyan]Available Tools[/bold cyan]")
+    table = Table(title="[bold cyan]Available Tools[/bold cyan]")
+    table.add_column("Tool", style="cyan")
+    table.add_column("Description", style="green")
 
-        table.add_column("Tool", style="cyan")
-        table.add_column("Description", style="green")
+    available = tool_executor.get_available_tools()
+    if not available:
+        table.add_row("(no tools registered)", "")
+    else:
+        for tool_name in available:
+            table.add_row(tool_name, "Registered and ready")
 
-        for tool in config.tools.enabled:
-            table.add_row(tool, "Enabled tool")
-
-        console.print(table)
-
-    except Exception as e:
-        console.print(f"[red]Error loading tools: {e}[/red]")
+    console.print(table)
 
 
 def show_help():
@@ -123,7 +109,8 @@ def show_help():
         "  [bold cyan]/tool <name> <args...>[/bold cyan] - Execute a tool\n"
         "  [bold cyan]/model <name>[/bold cyan]         - Set active model\n"
         "  [bold cyan]/mem <query>[/bold cyan]          - Search memory\n"
-        "  [bold cyan]/exec <command>[/bold cyan]       - Execute shell command\n\n"
+        "  [bold cyan]/exec <command>[/bold cyan]       - Execute shell command\n"
+        "  [bold cyan]/parse <response>[/bold cyan]     - Parse LLM response for tool calls\n\n"
         "[bold yellow]Config Commands:[/bold yellow]\n"
         "  [bold cyan]/config[/bold cyan]         - Show config help\n"
         "  [bold cyan]/config list[/bold cyan]    - List all providers\n"
@@ -136,28 +123,139 @@ def show_help():
     console.print(Panel(help_text, title="[bold yellow]Help[/bold yellow]"))
 
 
-def show_status():
+def show_status(tool_executor: ToolExecutor):
     """Show system status."""
-    try:
-        config = load_config()
+    status_table = Table(title="[bold cyan]System Status[/bold cyan]")
+    status_table.add_column("Component", style="cyan")
+    status_table.add_column("Status", style="green")
 
-        status_table = Table(title="[bold cyan]System Status[/bold cyan]")
-        status_table.add_column("Component", style="cyan")
-        status_table.add_column("Status", style="green")
+    status_table.add_row("Configuration", "Loaded")
+    status_table.add_row("Tools", str(len(tool_executor.get_available_tools())))
+    status_table.add_row("Memory", "Active")
 
-        status_table.add_row("Configuration", "Loaded")
-        status_table.add_row("Tools", str(len(config.tools.enabled)))
-        status_table.add_row("Providers", str(len(config.providers)))
-        status_table.add_row("Memory", "Active")
-
-        console.print(status_table)
-
-    except Exception as e:
-        console.print(f"[red]Error loading status: {e}[/red]")
+    console.print(status_table)
 
 
-async def handle_command(input_text: str, llm_engine: Optional[LLMEngine] = None):
-    """Handle user command or send LLM request."""
+def init_tools() -> ToolExecutor:
+    """Initialize and register all available tools."""
+    executor = ToolExecutor(console)
+
+    # Register bash_exec tool
+    bash_tool = BashExecTool(
+        allowed_commands=[],  # Empty = allow all non-blocked
+        timeout=30,
+        console=console
+    )
+    executor.register_tool("bash_exec", bash_tool)
+
+    # Register web tools (web_search and web_fetch)
+    from tools.web_tools import register_web_tools
+    register_web_tools(executor, console)
+
+    # Additional tools can be registered here
+    # from tools.base import FileOpsTool
+    # file_tool = FileOpsTool()
+    # executor.register_tool("file_ops", file_tool)
+
+    return executor
+
+
+def parse_tool_arguments(args_str: str) -> Dict[str, Any]:
+    """
+    Parse tool arguments from command string.
+
+    Supports formats:
+    - tool_name(arg1=value1, arg2="value with spaces")
+    - tool_name key1=value1 key2="value with spaces"
+    """
+    args = {}
+
+    # Try to parse as key=value pairs
+    import re
+
+    # Pattern for key="value with spaces" or key=value
+    pattern = r'(\w+)=("([^"]*)"|\'([^\']*)\'|(\S+))'
+    matches = re.findall(pattern, args_str)
+
+    for match in matches:
+        key = match[0]
+        # Value is in group 2, 3, 4, or 5 depending on quoting
+        value = match[2] or match[3] or match[4]
+        args[key] = value
+
+    return args
+
+
+async def execute_tool_command(tool_name: str, args_str: str, tool_executor: ToolExecutor):
+    """Execute a tool command."""
+    # Parse arguments
+    args = parse_tool_arguments(args_str)
+
+    console.print(f"[blue]⚡[/blue] Executing tool: {tool_name}")
+    if args:
+        console.print(f"[dim]Arguments: {args}[/dim]")
+
+    # Execute the tool
+    result = await tool_executor.execute(tool_name, args)
+
+    console.print(f"\n[bold green]Result:[/bold green]")
+    console.print(result)
+    console.print()
+
+
+async def parse_and_execute_llm_response(response: str, tool_executor: ToolExecutor, original_query: str = None, conversation_history: List[Dict[str, str]] = None) -> Tuple[bool, Optional[str], Optional[List[Dict[str, str]]]]:
+    """
+    Parse an LLM response for tool calls and execute them with multi-step chaining support.
+
+    This is the main integration point for structured tool output.
+    
+    Returns:
+        Tuple of (parsed_successfully, tool_result, synthetic_message)
+        - parsed_successfully: True if a tool call was found and executed
+        - tool_result: The result of tool execution (or error message)
+        - synthetic_message: If further action is needed, a message to send back to LLM
+    """
+    parser = ToolCallParser(console)
+
+    console.print("[yellow]🔍 Parsing LLM response for tool calls...[/yellow]")
+
+    tool_call = parser.parse_function_call(response)
+
+    if tool_call:
+        console.print(f"[green]✓[/green] Found tool call: {tool_call['tool']}")
+        console.print(f"[dim]Arguments: {tool_call.get('arguments', {})}[/dim]")
+
+        # Execute the tool
+        result = await tool_executor.execute(
+            tool_call['tool'],
+            tool_call.get('arguments', {})
+        )
+
+        console.print(f"\n[bold green]Tool Execution Result:[/bold green]")
+        console.print(result)
+        
+        # Check if we need to chain to another action
+        if original_query:
+            synthetic_msg = parser.create_synthetic_message(
+                tool_call['tool'],
+                result,
+                original_query
+            )
+            if synthetic_msg:
+                console.print(f"\n[yellow]⚡[/yellow] Output requires follow-up action")
+                console.print(f"[dim]Suggested action: {parser.analyze_tool_output(tool_call['tool'], result, original_query).get('suggested_action', 'Continue analysis')}[/dim]")
+                return True, result, synthetic_msg
+        
+        return True, result, None
+    else:
+        console.print("[red]✗[/red] No tool call found in response")
+        console.print("Raw response:")
+        console.print(response)
+        return False, None, None
+
+
+async def handle_command(input_text: str, llm_engine: Optional[LLMEngine] = None, tool_executor: Optional[ToolExecutor] = None, config: Optional[Any] = None):
+    """Handle user command or send LLM request with multi-step chaining support."""
     input_text = input_text.strip()
 
     if not input_text:
@@ -166,35 +264,74 @@ async def handle_command(input_text: str, llm_engine: Optional[LLMEngine] = None
     # Check if it's a command (starts with /)
     if input_text.startswith('/'):
         parts = input_text[1:].split(maxsplit=1)
+        console.print(input_text)
         cmd = parts[0].lower()
         args = parts[1] if len(parts) > 1 else ''
 
         if cmd == 'help' or cmd == '?':
             show_help()
         elif cmd == 'tools':
-            show_available_tools()
+            if tool_executor:
+                show_available_tools(tool_executor)
+            else:
+                console.print("[red]Tool executor not initialized[/red]")
         elif cmd == 'exit' or cmd == 'quit':
             console.print("\n[yellow]Goodbye![/yellow]")
             sys.exit(0)
         elif cmd == 'clear':
             console.clear()
         elif cmd == 'status':
-            show_status()
+            if tool_executor:
+                show_status(tool_executor)
+            else:
+                show_status(ToolExecutor())
         elif cmd == 'model':
             if args:
                 console.print(f"[cyan]Model set to: {args}[/cyan]")
             else:
                 console.print("[red]Usage: /model <model_name>[/red]")
         elif cmd == 'tool':
+            if not tool_executor:
+                console.print("[red]Tool executor not initialized[/red]")
+                return
+
             if args:
-                console.print(f"[cyan]Executing tool: {args}[/cyan]")
+                # Parse tool name and arguments
+                tool_parts = args.split(maxsplit=1)
+                tool_name = tool_parts[0]
+                tool_args = tool_parts[1] if len(tool_parts) > 1 else ''
+                await execute_tool_command(tool_name, tool_args, tool_executor)
             else:
-                console.print("[red]Usage: /tool <tool_name> <args...>[/red]")
+                console.print("[red]Usage: /tool <tool_name> [arguments...][/red]")
         elif cmd == 'exec':
+            # Direct command execution via bash_exec
+            if not tool_executor:
+                console.print("[red]Tool executor not initialized[/red]")
+                return
+
             if args:
-                console.print(f"[cyan]Executing: {args}[/cyan]")
+                console.print(f"[blue]⚡[/blue] Executing: {args}")
+                result = await tool_executor.execute("bash_exec", {"command": args})
+                console.print(f"\n[bold green]Result:[/bold green]")
+                console.print(result)
             else:
                 console.print("[red]Usage: /exec <command>[/red]")
+        elif cmd == 'parse':
+            # Parse LLM response for tool calls
+            if not args:
+                console.print("[red]Usage: /parse <llm_response>[/red]")
+                return
+
+            if not tool_executor:
+                console.print("[red]Tool executor not initialized[/red]")
+                return
+
+            # For /parse command, we don't have an original query, so pass None
+            parsed, result, synthetic = await parse_and_execute_llm_response(args, tool_executor, original_query=None)
+            if synthetic:
+                console.print(f"\n[yellow]⚡ Synthetic follow-up message generated:[/yellow]")
+                console.print(synthetic['content'])
+
         elif cmd == 'mem':
             if args:
                 console.print(f"[cyan]Searching memory: {args}[/cyan]")
@@ -229,30 +366,70 @@ async def handle_command(input_text: str, llm_engine: Optional[LLMEngine] = None
         else:
             console.print(f"[red]Unknown command: {cmd}[/red]")
     else:
-        # Regular message - send to LLM
+        # Regular message - send to LLM with multi-step chaining support
         if llm_engine:
             console.print("[dim]Thinking...[/dim]")
 
             # Use Rich spinner to show processing state
             with console.status("[bold blue]Processing...", spinner="dots") as status:
                 try:
-                    # Formulate LLM request
-                    messages = [
-                        {"role": "system", "content": "You are a helpful AI assistant. Provide clear, concise, and accurate responses."},
-                        {"role": "user", "content": input_text}
+                    # Store the original query for multi-step chaining
+                    original_query = input_text
+                    
+                    # Initialize conversation history with the original message
+                    conversation_history = [
+                        {"role": "system", "content": get_enhanced_system_prompt()},
+                        {"role": "user", "content": original_query}
                     ]
 
-                    # Get default model from config
-                    config = load_config()
-                    default_model = config.agent.defaultModel
+                    # Maximum chaining iterations to prevent infinite loops
+                    max_iterations = 5
+                    iteration = 0
+                    
+                    while iteration < max_iterations:
+                        iteration += 1
+                        
+                        if iteration > 1:
+                            console.print(f"\n[cyan]🔄 Step {iteration}: Processing follow-up...[/cyan]")
 
-                    # Generate response
-                    response = await llm_engine.generate(default_model, messages)
+                        # Generate response
+                        response = await llm_engine.generate(
+                            config.agent.defaultModel,
+                            conversation_history
+                        )
 
-                    # Replace spinner with response
-                    status.stop()
-                    console.print()
-                    console.print(f"[bold green]AI:[/bold green] {response}")
+                        status.stop()
+                        console.print()
+
+                        # Try to parse tool call from response
+                        if tool_executor:
+                            parsed, tool_result, synthetic_msg = await parse_and_execute_llm_response(
+                                response, 
+                                tool_executor, 
+                                original_query=original_query,
+                                conversation_history=conversation_history
+                            )
+                            
+                            if not parsed:
+                                # No tool call found, show the response and exit loop
+                                console.print(f"[bold green]AI:[/bold green] {response}")
+                                break
+                            elif synthetic_msg:
+                                # Add the LLM's tool call response to history
+                                conversation_history.append({"role": "assistant", "content": response})
+                                # Add the synthetic follow-up message
+                                conversation_history.append(synthetic_msg)
+                                status.start()
+                                continue  # Continue to next iteration
+                            else:
+                                # Tool executed but no follow-up needed, show result
+                                console.print(f"\n[bold green]Final Result:[/bold green]")
+                                console.print(tool_result)
+                                break
+                        else:
+                            console.print(f"[bold green]AI:[/bold green] {response}")
+                            break
+
                     console.print()
 
                 except Exception as e:
@@ -262,6 +439,64 @@ async def handle_command(input_text: str, llm_engine: Optional[LLMEngine] = None
                     console.print()
         else:
             console.print(f"[bold white]You:[/bold white] {input_text}")
+
+
+def get_enhanced_system_prompt() -> str:
+    """
+    Get the enhanced system prompt that guides the LLM on multi-step task chaining.
+    
+    This prompt instructs the LLM to:
+    1. Use tools when appropriate
+    2. Analyze tool outputs
+    3. Chain multiple tool calls when needed
+    4. Provide comprehensive answers
+    """
+    return """You are a helpful AI assistant with access to tools. When you need to execute a tool, respond with a JSON-formatted tool call:
+
+```json
+{
+    "tool": "tool_name",
+    "arguments": {
+        "arg1": "value1",
+        "arg2": "value2"
+    }
+}
+```
+
+Available tools:
+- bash_exec: Execute shell commands. Usage: bash_exec(command="your command here")
+- web_search: Search the web using DuckDuckGo. Returns titles, URLs, and snippets. Usage: web_search(query="your search query", count=5)
+- web_fetch: Fetch and extract content from a URL. Usage: web_fetch(url="https://example.com", extract_mode="markdown")
+
+## Multi-Step Task Chaining
+
+When you perform a tool action, you will receive the output and may be asked to continue. Follow these guidelines:
+
+### After web_search:
+1. Analyze the search results carefully
+2. If the snippets contain sufficient information to answer the query, provide a comprehensive answer
+3. If the snippets suggest that more detail is needed, identify the most relevant URL and use web_fetch to get the full content
+4. After fetching, synthesize the information and provide a complete answer
+
+### After web_fetch:
+1. Analyze the fetched content
+2. If you still need more information, you may perform additional searches or fetches
+3. Otherwise, provide a comprehensive answer based on the fetched content
+
+### After bash_exec:
+1. Analyze the command output
+2. If the output indicates an error, consider correcting the command or trying an alternative
+3. If successful, interpret the results and provide a meaningful answer
+
+## Self-Correction Rules
+
+- If a tool returns an error or unexpected output, don't just report the error - analyze it and try a different approach
+- If initial results are insufficient, chain to additional tool calls rather than giving up
+- Always try to provide the most complete and helpful answer possible
+- If you've tried multiple approaches and still can't find sufficient information, explain what you tried and why you couldn't answer
+
+For regular responses (no tool needed), just provide a helpful answer.
+"""
 
 
 async def main():
@@ -275,6 +510,9 @@ async def main():
         provider_manager = ProviderManager(config)
         llm_engine = LLMEngine(provider_manager)
 
+        # Initialize tools
+        tool_executor = init_tools()
+
         # Load history
         history = get_history_manager()
         history.load()
@@ -286,7 +524,8 @@ async def main():
         show_welcome()
 
         console.print("\n[yellow]Type /help for available commands[/yellow]")
-        console.print("[dim]Use ↑↓ arrow keys for command history[/dim]\n")
+        console.print("[dim]Use ↑↓ arrow keys for command history[/dim]")
+        console.print("[dim]Tools: /tool bash_exec command=\"ls -la\" or /exec ls -la[/dim]\n")
 
         # Configure readline for better history navigation
         setup_readline()
@@ -301,7 +540,7 @@ async def main():
                 history.add(user_input)
 
                 # Handle command (send LLM request if not a command) - await async function
-                await handle_command(user_input, llm_engine)
+                await handle_command(user_input, llm_engine, tool_executor, config)
 
             except KeyboardInterrupt:
                 console.print("\n[yellow]Use /exit to quit[/yellow]")
@@ -318,9 +557,10 @@ async def main():
         sys.exit(1)
     except Exception as e:
         console.print(f"[red]Error: {e}[/red]")
+        import traceback
+        traceback.print_exc()
         sys.exit(1)
 
 
 if __name__ == "__main__":
-    import asyncio
     asyncio.run(main())

@@ -127,7 +127,7 @@ class OllamaProvider(BaseProvider):
                 self.get_openai_endpoint(),
                 json=payload,
                 headers=headers,
-                timeout=120.0
+                timeout=300.0  # 5 minutes - increased for large models (122B+)
             )
             response.raise_for_status()
 

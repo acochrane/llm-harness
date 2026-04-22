@@ -80,9 +80,11 @@ class Config(BaseModel):
 def load_config(config_path: Optional[str] = None) -> Config:
     """Load configuration from YAML file."""
     if config_path is None:
-        # Try to find config.yaml in current directory or workspace
+        # Prefer test config if it exists
         workspace = Path.home() / ".openclaw" / "workspace"
-        config_path = config_path or workspace / "llm-harness" / "config.yaml"
+        default_path = workspace / "llm-harness" / "config.yaml"
+        test_path = workspace / "llm-harness" / "config.yaml.test"
+        config_path = test_path if test_path.exists() else default_path
         config_path = Path(config_path)
 
     if not config_path.exists():
@@ -137,9 +139,11 @@ def save_config(config: Config, config_path: Optional[str] = None) -> None:
         config_path: Path to config file (defaults to workspace/config.yaml)
     """
     if config_path is None:
+        # Prefer test config if it exists
         workspace = Path.home() / ".openclaw" / "workspace"
-        config_path = workspace / "llm-harness" / "config.yaml"
-    else:
+        default_path = workspace / "llm-harness" / "config.yaml"
+        test_path = workspace / "llm-harness" / "config.yaml.test"
+        config_path = test_path if test_path.exists() else default_path
         config_path = Path(config_path)
     
     # Ensure parent directory exists
@@ -151,5 +155,8 @@ def save_config(config: Config, config_path: Optional[str] = None) -> None:
 
 
 def get_default_config_path() -> Path:
-    """Get the default config file path."""
-    return Path.home() / ".openclaw" / "workspace" / "llm-harness" / "config.yaml"
+    """Get the default config file path (prefers config.yaml.test if it exists)."""
+    workspace = Path.home() / ".openclaw" / "workspace"
+    default_path = workspace / "llm-harness" / "config.yaml"
+    test_path = workspace / "llm-harness" / "config.yaml.test"
+    return test_path if test_path.exists() else default_path

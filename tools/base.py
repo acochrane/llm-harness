@@ -88,7 +88,7 @@ class FileOpsTool(Tool):
     def __init__(
         self,
         name: str = "file_ops",
-        description: "File system operations (read, write, list files)",
+        description: str = "File system operations (read, write, list files)",
         auth_required: bool = True,
         **kwargs
     ):
@@ -144,7 +144,7 @@ class WebSearchTool(Tool):
     def __init__(
         self,
         name: str = "web_search",
-        description: "Search the web for information",
+        description: str = "Search the web for information",
         auth_required: bool = False,
         **kwargs
     ):

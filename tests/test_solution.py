@@ -10,12 +10,17 @@ This test verifies that:
 
 import sys
 import readline
+import pytest
 from pathlib import Path
 from rich.console import Console
 
 console = Console()
 
 
+@pytest.mark.skipif(
+    not sys.stdout.isatty(),
+    reason="This test requires interactive input (TTY)"
+)
 def test_custom_prompt_function():
     """Test the custom prompt_with_rich function."""
     print("=" * 70)

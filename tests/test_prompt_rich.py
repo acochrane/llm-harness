@@ -1,14 +1,23 @@
 #!/usr/bin/env python3
-"""Test rich Prompt.ask() with formatted prompts and readline integration."""
+"""Test rich Prompt.ask() with formatted prompts and readline integration.
+
+Note: This test requires interactive user input and should be run manually.
+To run: pytest tests/test_prompt_rich.py -s
+"""
 
 import sys
 import readline
+import pytest
 from rich.console import Console
 from rich.prompt import Prompt
 
 console = Console()
 
 
+@pytest.mark.skipif(
+    not sys.stdout.isatty(),
+    reason="This test requires interactive input (TTY)"
+)
 def test_prompt_with_rich_formatting():
     """Test if Prompt.ask() renders rich-formatted prompts."""
     print("=" * 70)
