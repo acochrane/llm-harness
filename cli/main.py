@@ -18,6 +18,7 @@ import readline
 from core.config import load_config
 from core.llm_engine import LLMEngine
 from core.parser import ToolCallParser, ToolExecutor
+from core.context import create_default_context_builder, ContextBuilder
 from cli.history import get_history_manager
 from tools.bash_exec import BashExecTool
 
@@ -254,7 +255,7 @@ async def parse_and_execute_llm_response(response: str, tool_executor: ToolExecu
         return False, None, None
 
 
-async def handle_command(input_text: str, llm_engine: Optional[LLMEngine] = None, tool_executor: Optional[ToolExecutor] = None, config: Optional[Any] = None):
+async def handle_command(input_text: str, llm_engine: Optional[LLMEngine] = None, tool_executor: Optional[ToolExecutor] = None, config: Optional[Any] = None, context_builder: Optional[ContextBuilder] = None):
     """Handle user command or send LLM request with multi-step chaining support."""
     input_text = input_text.strip()
 
@@ -377,8 +378,14 @@ async def handle_command(input_text: str, llm_engine: Optional[LLMEngine] = None
                     original_query = input_text
                     
                     # Initialize conversation history with the original message
+                    # Build system prompt using context builder (or fallback to old function)
+                    if context_builder:
+                        system_prompt = context_builder.build_system_prompt(session_type="main")
+                    else:
+                        system_prompt = get_enhanced_system_prompt()
+                    
                     conversation_history = [
-                        {"role": "system", "content": get_enhanced_system_prompt()},
+                        {"role": "system", "content": system_prompt},
                         {"role": "user", "content": original_query}
                     ]
 
@@ -513,6 +520,10 @@ async def main():
         # Initialize tools
         tool_executor = init_tools()
 
+        # Initialize context builder
+        workspace_dir = Path(__file__).parent.parent
+        context_builder = create_default_context_builder(workspace_dir)
+
         # Load history
         history = get_history_manager()
         history.load()
@@ -540,7 +551,7 @@ async def main():
                 history.add(user_input)
 
                 # Handle command (send LLM request if not a command) - await async function
-                await handle_command(user_input, llm_engine, tool_executor, config)
+                await handle_command(user_input, llm_engine, tool_executor, config, context_builder)
 
             except KeyboardInterrupt:
                 console.print("\n[yellow]Use /exit to quit[/yellow]")
